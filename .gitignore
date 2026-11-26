@@ -1,0 +1,46 @@
+
+# Virtual Environment
+.venv/
+venv/
+env/
+
+# Python Cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Environment Variables and Secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Local Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Private Company Data
+*.xlsx
+*.xls
+*.csv
+
+# Local Data Folder
+data/*
+!data/.gitkeep
+
+# Jupyter Notebook Cache
+.ipynb_checkpoints/
+
+# Testing Cache
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Operating System
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor
+.vscode/
