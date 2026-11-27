@@ -45,24 +45,6 @@ desktop.ini
 # Editor
 .vscode/
 
-# Python Virtual Environment
-.venv/
-venv/
 
-# Python Cache
-__pycache__/
-*.py[cod]
-
-# Testing Cache
-.pytest_cache/
-.coverage
-
-# Streamlit Secrets
-.streamlit/secrets.toml
-
-# Local Database
-*.db
-*.sqlite3
-
-# Allow main research dataset
-!data/DATASET TUGAS AKHIR.xlsx
+# Backup files
+*_backup.py
