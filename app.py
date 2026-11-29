@@ -25,6 +25,7 @@ from src.database import (
     get_monthly_datasets,
     save_dataset_months,
     combine_monthly_datasets,
+    delete_upload_and_rebuild,
 )
 
 # ---------------------------------------------------------------------
@@ -2195,8 +2196,9 @@ def show_upload_page():
     # list_upload_history diurutkan dari upload terbaru ke terlama.
     active_upload_id = history[0]["ID"]
     st.caption(
-        "Upload terbaru digunakan sebagai dataset aktif. Upload yang tidak dihapus "
-        "tetap tersimpan di SQLite dan dapat menjadi aktif kembali jika upload terbaru dihapus."
+        "Dataset aktif merupakan gabungan data bulanan dari seluruh file "
+        "yang masih tersimpan. Jika terdapat periode yang sama, "
+        "data dari upload terbaru digunakan."
     )
 
     pending_delete_id = st.session_state.get("confirm_delete_upload_id")
@@ -2246,7 +2248,11 @@ def show_upload_page():
                 type="primary",
                 use_container_width=True,
             ):
-                deleted = delete_uploaded_workbook(DB_PATH, pending_delete_id)
+                deleted = delete_upload_and_rebuild(
+                    DB_PATH,
+                    pending_delete_id,
+                    load_dataset_from_bytes,
+                )
                 st.session_state.pop("confirm_delete_upload_id", None)
                 st.cache_data.clear()
                 if deleted:
@@ -2373,7 +2379,6 @@ def main():
                     "Untuk mulai menggunakan halaman ini, buka menu **Upload Data** "
                     "dan unggah workbook Excel perusahaan."
                 )
-
         st.sidebar.divider()
         st.sidebar.markdown(
             """

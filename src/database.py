@@ -188,7 +188,7 @@ def save_monthly_dataset(
 
     updated_at = datetime.now().astimezone().isoformat(
         timespec="seconds"
-    )
+)
 
     with _connect(db_path) as conn:
         conn.execute(
@@ -483,3 +483,94 @@ def delete_uploaded_workbook(db_path: str | Path, upload_id: int) -> bool:
             (upload_id,),
         )
         return cursor.rowcount > 0
+
+
+def delete_upload_and_rebuild(
+    db_path: str | Path,
+    upload_id: int,
+    dataset_loader,
+) -> bool:
+    """
+    Hapus workbook dan bangun ulang dataset bulanan
+    dari seluruh workbook yang masih tersimpan.
+    """
+    from contextlib import closing
+
+    init_database(db_path)
+    upload_id = int(upload_id)
+
+    if upload_id <= 0:
+        raise ValueError("ID upload tidak valid.")
+
+    # 1. Ambil daftar workbook sebelum penghapusan.
+    with closing(_connect(db_path)) as conn:
+        uploads = conn.execute(
+            """
+            SELECT id, filename, file_content
+            FROM workbook_uploads
+            ORDER BY id ASC
+            """
+        ).fetchall()
+
+    if not any(row["id"] == upload_id for row in uploads):
+        return False
+
+    # 2. Siapkan data dari workbook yang tetap disimpan.
+    prepared_months = {}
+
+    for row in uploads:
+        if row["id"] == upload_id:
+            continue
+
+        dataset = dataset_loader(
+            row["file_content"],
+            row["filename"],
+        )
+
+        monthly_data = split_dataset_by_month(dataset)
+
+        for month, month_dataset in monthly_data.items():
+            prepared_months[month] = {
+                "source_upload_id": row["id"],
+                "dataset_json": _serialize_dataset(month_dataset),
+            }
+
+        updated_at = datetime.now().astimezone().isoformat(
+            timespec="seconds"
+        )
+
+    # 3. Hapus workbook dan bangun ulang data secara atomik.
+    #    Jika terjadi error, transaksi dibatalkan.
+    with closing(_connect(db_path)) as conn:
+        with conn:
+            conn.execute("PRAGMA secure_delete = ON")
+
+            conn.execute(
+                "DELETE FROM workbook_uploads WHERE id = ?",
+                (upload_id,),
+            )
+
+            conn.execute("DELETE FROM monthly_datasets")
+
+            for month in sorted(prepared_months):
+                record = prepared_months[month]
+
+                conn.execute(
+                    """
+                    INSERT INTO monthly_datasets (
+                        month,
+                        source_upload_id,
+                        updated_at,
+                        dataset_json
+                    )
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        month,
+                        record["source_upload_id"],
+                        updated_at,
+                        record["dataset_json"],
+                    ),
+                )
+
+    return True
