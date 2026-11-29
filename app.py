@@ -74,7 +74,7 @@ st.markdown(
     }
     [data-testid="stMainBlockContainer"] {
         max-width: 1500px;
-        padding: 2.0rem 2.1rem 3.2rem;
+        padding: 4rem 2.1rem 3.2rem;
     }
 
     /* Sidebar */
@@ -1819,9 +1819,122 @@ def show_pos_analysis(dataset: dict):
         "perlu diperiksa ketersediaannya, bukan menghitung jumlah restock."
     )
 
-    tab_frequency, tab_value, tab_profit, tab_trend, tab_audit = st.tabs(
-        ["Sering Terjual", "Nilai Penjualan", "Laba POS", "Tren per Produk", "Audit Data"]
+    tab_priority, tab_frequency, tab_value, tab_profit, tab_trend, tab_audit = st.tabs(
+        [
+            "Prioritas Stok",
+            "Sering Terjual",
+            "Nilai Penjualan",
+            "Laba POS",
+            "Tren per Produk",
+            "Audit Data",
+        ]
     )
+
+
+    with tab_priority:
+        st.subheader("10 Produk Prioritas Pemeriksaan Stok")
+        st.caption(
+            "Prioritas berdasarkan Weighted Scoring: "
+            "frekuensi penjualan 40%, rata-rata Qty terbaru 30%, "
+            "dan perubahan tren Qty 30%."
+        )
+
+        prioritas = result["top_10_prioritas"].copy()
+
+
+            # Grafik 10 produk prioritas pemeriksaan stok
+        grafik = prioritas.sort_values(
+                "indeks_prioritas",
+                ascending=True,
+            ).copy()
+
+        fig_prioritas = go.Figure(
+                go.Bar(
+                    x=grafik["indeks_prioritas"],
+                    y=grafik["nama_barang"],
+                    orientation="h",
+                    marker=dict(color="#287a59"),
+                    text=grafik["indeks_prioritas"].map(
+                        lambda x: f"{x:.2f}"
+                    ),
+                    textposition="outside",
+                    hovertemplate=(
+                        "%{y}<br>"
+                        "Indeks Prioritas: %{x:.2f}"
+                        "<extra></extra>"
+                    ),
+                )
+            )
+
+        apply_chart_layout(fig_prioritas, height=480)
+
+        fig_prioritas.update_layout(
+                showlegend=False,
+                margin=dict(l=15, r=65, t=20, b=30),
+            )
+
+        fig_prioritas.update_xaxes(
+                title="Indeks Prioritas",
+                range=[
+                    0,
+                    max(grafik["indeks_prioritas"]) * 1.15,
+                ],
+            )
+
+        fig_prioritas.update_yaxes(
+                title=None,
+                showgrid=False,
+            )
+
+        st.plotly_chart(
+                fig_prioritas,
+                use_container_width=True,
+            )
+
+        st.caption(
+                "Semakin tinggi indeks prioritas, semakin tinggi "
+                "prioritas produk untuk diperiksa persediaannya."
+            )
+
+        if not prioritas.empty:
+            tampilan = prioritas[
+                [
+                    "kode_stock",
+                    "nama_barang",
+                    "hari_terjual_3_bulan_terbaru",
+                    "rata_qty_3_bulan_terbaru",
+                    "perubahan_qty_pct",
+                    "indeks_prioritas",
+                    "interpretasi",
+                ]
+            ].copy()
+
+            tampilan.columns = [
+                "Kode Stock",
+                "Nama Barang",
+                "Hari Terjual (3 Bulan)",
+                "Rata-rata Qty Terbaru",
+                "Perubahan Qty (%)",
+                "Indeks Prioritas",
+                "Interpretasi",
+            ]
+            with st.expander("Lihat rincian 10 produk prioritas"):
+                st.dataframe(
+                    tampilan,
+                    use_container_width=True,
+                    hide_index=True,
+            )
+
+            st.info(
+                "Hasil ini menunjukkan produk yang perlu "
+                "diprioritaskan untuk pemeriksaan stok, "
+                "bukan prediksi jumlah barang yang harus dibeli."
+            )
+        else:
+            st.warning(
+                "Analisis prioritas memerlukan minimal "
+                "6 bulan data POS yang sesuai."
+            )
 
     with tab_frequency:
         st.subheader("10 produk yang paling sering tercatat terjual")
