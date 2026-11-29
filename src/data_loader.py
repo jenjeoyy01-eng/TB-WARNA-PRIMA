@@ -9,8 +9,13 @@ import pandas as pd
 from openpyxl import load_workbook
 
 
+
 POLA_SHEET_HARIAN = re.compile(
-    r"^(Jan|Feb|Mar|Apr|Mei|Jun|Jul|Agu)_(\d{1,2})-(\d{1,2})-(\d{2})$",
+    r"^(Jan|Januari|Feb|Februari|Mar|Maret|Apr|April|Mei|May|"
+    r"Jun|Juni|Jul|Juli|Agu|Agt|Agustus|Aug|August|"
+    r"Sep|Sept|September|Okt|Oktober|Oct|October|"
+    r"Nov|November|Des|Desember|Dec|December)_"
+    r"(\d{1,2})-(\d{1,2})-(\d{2})$",
     flags=re.IGNORECASE,
 )
 
@@ -24,13 +29,27 @@ KOLOM_POS_WAJIB = {
 }
 
 
-def baca_tanggal_sheet(nama_sheet: str) -> pd.Timestamp | None:
-    """Mengambil tanggal dari nama worksheet, misalnya Jan_2-1-26."""
-    cocok = POLA_SHEET_HARIAN.match(str(nama_sheet))
-    if not cocok:
-        return None
 
-    _singkatan_bulan, hari, bulan, tahun = cocok.groups()
+def baca_tanggal_sheet(nama_sheet: str) -> pd.Timestamp | None:
+    """Membaca tanggal dari nama worksheet XLS maupun XLSX."""
+
+    nama = str(nama_sheet).strip()
+
+    cocok = POLA_SHEET_HARIAN.match(nama)
+
+    if cocok:
+        _, hari, bulan, tahun = cocok.groups()
+    else:
+        cocok = re.match(
+            r"^(\d{1,2})-(\d{1,2})-(\d{2})$",
+            nama
+        )
+
+        if not cocok:
+            return None
+
+        hari, bulan, tahun = cocok.groups()
+
     try:
         return pd.Timestamp(
             year=2000 + int(tahun),
@@ -237,109 +256,207 @@ def ekstrak_pos(
     }
 
 
+def baca_workbook(path):
+    """Membaca workbook .xls maupun .xlsx."""
+    ekstensi = path.suffix.lower()
+
+    if ekstensi == ".xls":
+        import xlrd
+
+        workbook = xlrd.open_workbook(
+            str(path),
+            on_demand=True
+        )
+
+        try:
+            for sheet in workbook.sheets():
+                rows = []
+
+                for row_idx in range(sheet.nrows):
+                    values = []
+
+                    for col_idx in range(sheet.ncols):
+                        cell = sheet.cell(row_idx, col_idx)
+
+                        if cell.ctype in (
+                            xlrd.XL_CELL_EMPTY,
+                            xlrd.XL_CELL_BLANK
+                        ):
+                            value = None
+
+                        elif cell.ctype == xlrd.XL_CELL_DATE:
+                            value = xlrd.xldate_as_datetime(
+                                cell.value,
+                                workbook.datemode
+                            )
+
+                        elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
+                            value = bool(cell.value)
+
+                        elif cell.ctype == xlrd.XL_CELL_ERROR:
+                            value = None
+
+                        else:
+                            value = cell.value
+
+                        values.append(value)
+
+                    rows.append(tuple(values))
+
+                yield sheet.name, rows
+
+        finally:
+            workbook.release_resources()
+
+    elif ekstensi == ".xlsx":
+        workbook = load_workbook(
+            path,
+            data_only=True,
+            read_only=True
+        )
+
+        try:
+            for sheet_name in workbook.sheetnames:
+                ws = workbook[sheet_name]
+                rows = list(ws.iter_rows(values_only=True))
+
+                yield sheet_name, rows
+
+        finally:
+            workbook.close()
+
+    else:
+        raise ValueError(
+            "Format file tidak didukung. Gunakan .xls atau .xlsx."
+        )
+
+
+
 def load_dataset(file_path: str | Path) -> dict[str, Any]:
     """
-    Membaca workbook dan mengembalikan tabel keuangan serta POS.
-
-    Return:
-        {
-            "financial_all": seluruh tanggal worksheet harian,
-            "financial": tanggal dengan Pendapatan Bersih tercatat,
-            "pos": seluruh baris Analisa POS,
-            "pos_audit": audit keberadaan tabel POS per worksheet,
-            "summary": ringkasan jumlah data
-        }
+    Membaca workbook XLS/XLSX dan mengembalikan
+    tabel keuangan serta POS.
     """
     path = Path(file_path)
+
     if not path.exists():
-        raise FileNotFoundError(f"File Excel tidak ditemukan: {path}")
+        raise FileNotFoundError(
+            f"File Excel tidak ditemukan: {path}"
+        )
 
-    workbook = load_workbook(path, data_only=True, read_only=True)
+    # Menyiapkan tempat penyimpanan hasil pembacaan
+    financial_records = []
+    pos_records = []
+    pos_audit_records = []
 
-    financial_records: list[dict[str, Any]] = []
-    pos_records: list[dict[str, Any]] = []
-    pos_audit_records: list[dict[str, Any]] = []
+    # Membaca seluruh worksheet
+    for nama_sheet, rows in baca_workbook(path):
 
-    try:
-        for nama_sheet in workbook.sheetnames:
-            tanggal = baca_tanggal_sheet(nama_sheet)
-            if tanggal is None:
-                continue
+        tanggal = baca_tanggal_sheet(nama_sheet)
 
-            ws = workbook[nama_sheet]
-            rows = list(ws.iter_rows(values_only=True))
+        if tanggal is None:
+            continue
 
-            financial = ekstrak_keuangan(rows)
-            financial_records.append(
-                {
-                    "date": tanggal,
-                    "sheet": nama_sheet,
-                    **financial,
-                }
-            )
+        financial = ekstrak_keuangan(rows)
 
-            records_pos, audit_pos = ekstrak_pos(
-                rows=rows,
-                tanggal=tanggal,
-                nama_sheet=nama_sheet,
-            )
-            pos_records.extend(records_pos)
-            pos_audit_records.append(audit_pos)
-    finally:
-        workbook.close()
+        financial_records.append({
+            "date": tanggal,
+            "sheet": nama_sheet,
+            **financial,
+        })
 
-    financial_all = (
-        pd.DataFrame(financial_records)
-        .sort_values("date")
-        .reset_index(drop=True)
-    )
+        records_pos, audit_pos = ekstrak_pos(
+            rows=rows,
+            tanggal=tanggal,
+            nama_sheet=nama_sheet,
+        )
+
+        pos_records.extend(records_pos)
+        pos_audit_records.append(audit_pos)
+
+    # Menggabungkan hasil keuangan
+    financial_all = pd.DataFrame(financial_records)
 
     if not financial_all.empty:
+        financial_all = (
+            financial_all
+            .sort_values("date")
+            .reset_index(drop=True)
+        )
         for col in ["gross", "paid_ar", "expense", "net"]:
             financial_all[col] = pd.to_numeric(
-                financial_all[col], errors="coerce"
+                financial_all[col],
+                errors="coerce"
             )
+    else:
+        financial_all = pd.DataFrame(columns=[
+            "date", "sheet", "gross", "paid_ar",
+            "expense", "net", "sheet_has_content"
+        ])
 
+    # Mengambil tanggal yang memiliki pendapatan bersih
     financial = (
-        financial_all.loc[financial_all["net"].notna()]
+        financial_all.loc[
+            financial_all["net"].notna()
+        ]
         .sort_values("date")
         .reset_index(drop=True)
         .copy()
     )
-    if not financial.empty:
-        financial["month"] = financial["date"].dt.to_period("M")
 
+    if not financial.empty:
+        financial["month"] = (
+            financial["date"].dt.to_period("M")
+        )
+
+    # Mengolah data POS
     pos = pd.DataFrame(pos_records)
+
     if not pos.empty:
         for col in ["qty_raw", "nilai_pos", "laba_pos"]:
-            pos[col] = pd.to_numeric(pos[col], errors="coerce")
+            pos[col] = pd.to_numeric(
+                pos[col],
+                errors="coerce"
+            )
+
         pos["qty_positif"] = pos["qty_raw"].clip(lower=0)
         pos["qty_negatif"] = pos["qty_raw"].clip(upper=0)
+
         pos["kode_stock"] = pos["kode_stock"].replace(
-            r"^\s*$", np.nan, regex=True
+            r"^\s*$",
+            np.nan,
+            regex=True
         )
 
     pos_audit = pd.DataFrame(pos_audit_records)
 
+    # Ringkasan hasil pembacaan
     summary = {
         "worksheet_harian": len(financial_all),
+
         "worksheet_kosong": int(
             (~financial_all["sheet_has_content"]).sum()
         ) if not financial_all.empty else 0,
+
         "worksheet_tanpa_target": int(
             (
                 financial_all["sheet_has_content"]
                 & financial_all["net"].isna()
             ).sum()
         ) if not financial_all.empty else 0,
+
         "observasi_pendapatan_bersih": len(financial),
+
         "worksheet_dengan_header_pos": int(
             pos_audit["header_pos_ditemukan"].sum()
         ) if not pos_audit.empty else 0,
+
         "baris_pos": len(pos),
+
         "kode_stock_valid": int(
             pos["kode_stock"].nunique(dropna=True)
         ) if not pos.empty else 0,
+
         "baris_qty_negatif": int(
             (pos["qty_raw"] < 0).sum()
         ) if not pos.empty else 0,

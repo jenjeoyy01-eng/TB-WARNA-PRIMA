@@ -1,4 +1,5 @@
 from __future__ import annotations
+from textwrap import dedent
 
 import tempfile
 from html import escape
@@ -9,6 +10,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from auth import wajib_login, tombol_logout
 
 from src.data_loader import load_dataset
 from src.forecasting import run_experiment, forecast_with_fixed_ses
@@ -19,6 +21,10 @@ from src.database import (
     get_latest_upload,
     list_upload_history,
     delete_uploaded_workbook,
+    save_monthly_dataset,
+    get_monthly_datasets,
+    save_dataset_months,
+    combine_monthly_datasets,
 )
 
 # ---------------------------------------------------------------------
@@ -36,7 +42,7 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
-
+wajib_login()
 # Tema visual ringan: tetap memakai komponen native Streamlit.
 st.markdown(
     """
@@ -137,12 +143,15 @@ st.markdown(
         line-height: 1.6;
     }
     .page-kicker {
-        color: #176b50;
-        font-size: .72rem;
-        font-weight: 800;
-        letter-spacing: .15em;
-        text-transform: uppercase;
-        margin-bottom: .35rem;
+    color: #176b50 !important;
+    font-size: .78rem;
+    font-weight: 800;
+    letter-spacing: .10em;
+    text-transform: uppercase;
+    margin-bottom: .65rem;
+    line-height: 1.6;
+    opacity: 1 !important;
+    visibility: visible !important;
     }
     .section-subtitle {
         color: #71847b;
@@ -536,7 +545,115 @@ st.markdown(
             min-height: 330px;
         }
     }
-    </style>
+
+    /* Menjaga warna tulisan tetap jelas */
+html {
+    color-scheme: light !important;
+}
+
+[data-testid="stAppViewContainer"] {
+    background-color: #f2f6f4 !important;
+    color: #18352d !important;
+}
+
+[data-testid="stMain"] {
+    color: #18352d !important;
+}
+
+/* Tulisan penjelasan */
+[data-testid="stMain"] [data-testid="stCaptionContainer"] {
+    color: #526b60 !important;
+}
+
+/* Label dan nominal */
+[data-testid="stMain"] [data-testid="stMetricLabel"] {
+    color: #526b60 !important;
+}
+
+[data-testid="stMain"] [data-testid="stMetricValue"] {
+    color: #17372e !important;
+}
+
+/* Semua judul halaman */
+[data-testid="stMain"] h1,
+[data-testid="stMain"] h2,
+[data-testid="stMain"] h3 {
+    color: #17372e !important;
+    opacity: 1 !important;
+}
+
+/* Input pencarian */
+[data-testid="stMain"] input {
+    color: #18352d !important;
+}
+
+    /* Perbaikan Dark Mode untuk semua halaman */
+    html {
+    color-scheme: light !important;
+    }
+
+    /* Label pilihan dan input */
+    [data-testid="stWidgetLabel"],
+    [data-testid="stWidgetLabel"] p,
+    [data-testid="stWidgetLabel"] label {
+    color: #526b60 !important;
+    opacity: 1 !important;
+    }
+html {
+    color-scheme: light !important;
+}
+
+/* Label pilihan dan input */
+[data-testid="stWidgetLabel"],
+[data-testid="stWidgetLabel"] p,
+[data-testid="stWidgetLabel"] label {
+    color: #526b60 !important;
+    opacity: 1 !important;
+}
+
+/* Kotak pilihan dropdown */
+[data-testid="stSelectbox"] [data-baseweb="select"] > div {
+    background-color: #ffffff !important;
+    color: #18352d !important;
+    border: 1px solid #d8e5df !important;
+}
+
+/* Tulisan pilihan dropdown */
+[data-testid="stSelectbox"] [data-baseweb="select"] * {
+    color: #18352d !important;
+}
+
+/* Latar belakang menu dropdown */
+[data-baseweb="popover"],
+[data-baseweb="popover"] > div,
+[data-baseweb="menu"],
+[role="listbox"] {
+    background-color: #ffffff !important;
+    color: #18352d !important;
+}
+
+/* Tulisan setiap pilihan */
+[role="option"],
+[role="option"] * {
+    background-color: #ffffff !important;
+    color: #18352d !important;
+}
+
+/* Pilihan yang disorot */
+[role="option"]:hover,
+[role="option"][aria-selected="true"] {
+    background-color: #edf5f1 !important;
+    color: #18352d !important;
+}
+
+/* Input angka */
+[data-testid="stNumberInput"] input {
+    background-color: #ffffff !important;
+    color: #18352d !important;
+}
+
+
+</style>
     """,
     unsafe_allow_html=True,
 )
@@ -547,15 +664,32 @@ init_database(DB_PATH)
 # ---------------------------------------------------------------------
 # PEMBACAAN DATA DAN CACHE
 # ---------------------------------------------------------------------
+
 @st.cache_data(show_spinner="Membaca worksheet Excel...")
-def load_dataset_from_bytes(file_bytes: bytes) -> dict:
-    """Baca workbook upload tanpa mengubah file sumber."""
+def load_dataset_from_bytes(
+    file_bytes: bytes,
+    filename: str = "dataset.xlsx"
+) -> dict:
+    """Baca workbook XLS/XLSX tanpa mengubah file sumber."""
+
+    suffix = Path(filename).suffix.lower()
+
+    if suffix not in [".xls", ".xlsx"]:
+        raise ValueError("Format harus .xls atau .xlsx.")
+
     temp_path = None
+
     try:
-        with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as temp_file:
+        with tempfile.NamedTemporaryFile(
+            suffix=suffix,
+            delete=False
+        ) as temp_file:
+
             temp_file.write(file_bytes)
             temp_path = Path(temp_file.name)
+
         return load_dataset(temp_path)
+
     finally:
         if temp_path and temp_path.exists():
             temp_path.unlink()
@@ -594,13 +728,43 @@ def get_experiment_evaluation(
     )
 
 
+
 def get_current_dataset():
-    """Hanya upload yang tersimpan di SQLite yang boleh menjadi dataset aktif."""
+    """
+    Mengambil dataset kumulatif dari SQLite.
+    Jika belum ada dataset bulanan, gunakan upload
+    terakhir sebagai sumber sementara.
+    """
+
     latest = get_latest_upload(DB_PATH)
+    monthly_records = get_monthly_datasets(DB_PATH)
+
+    # Prioritaskan dataset bulanan kumulatif.
+    if monthly_records:
+        dataset = combine_monthly_datasets(DB_PATH)
+
+        if latest is not None:
+            source_name = latest["filename"]
+        else:
+            source_name = (
+                f"Dataset kumulatif ({len(monthly_records)} bulan)"
+            )
+
+        source_type = (
+            f"Database SQLite · {len(monthly_records)} bulan kumulatif"
+        )
+
+        return dataset, source_name, source_type
+
+    # Fallback untuk upload lama yang belum masuk database bulanan.
     if latest is None:
         return None, None, None
 
-    dataset = load_dataset_from_bytes(latest["file_content"])
+    dataset = load_dataset_from_bytes(
+        latest["file_content"],
+        latest["filename"],
+    )
+
     return dataset, latest["filename"], "Database SQLite"
 
 
@@ -620,20 +784,13 @@ def format_rupiah_decimal(value) -> str:
     formatted = formatted.replace(",", "_").replace(".", ",").replace("_", ".")
     return f"Rp{formatted}"
 
-
 def format_rupiah_compact(value) -> str:
-    """Format angka ringkas untuk kartu ringkasan."""
+    """Menampilkan nominal Rupiah lengkap tanpa singkatan."""
     if pd.isna(value):
         return "—"
-    number = float(value)
-    absolute = abs(number)
-    if absolute >= 1_000_000_000:
-        return f"Rp{number / 1_000_000_000:.1f} M"
-    if absolute >= 1_000_000:
-        return f"Rp{number / 1_000_000:.1f} jt"
-    if absolute >= 1_000:
-        return f"Rp{number / 1_000:.1f} rb"
-    return format_rupiah(number)
+
+    formatted = f"{float(value):,.0f}".replace(",", ".")
+    return f"Rp{formatted}"
 
 
 def format_angka(value, decimals: int = 2) -> str:
@@ -885,14 +1042,53 @@ def show_dashboard(dataset: dict, source_name: str, source_type: str):
         format_rupiah_compact(latest_net),
         help=f"Data terakhir: {bulan_label(latest_month['month'])}.",
     )
-    k4.metric(
-        "Perubahan Bulanan",
-        f"{change_pct:+.1f}%" if pd.notna(change_pct) else "—",
-        help=(
-            "Perbandingan Pendapatan Bersih bulan terakhir dengan bulan sebelumnya."
-            if pd.notna(change_pct)
-            else "Belum tersedia bulan pembanding."
-        ),
+    change_display = (
+    f"{change_pct:+.1f}%"
+    if pd.notna(change_pct)
+    else "—"
+    )
+
+    if pd.isna(change_pct):
+        change_color = "#71847b"
+    elif change_pct < 0:
+        change_color = "#d45d50"
+    else:
+        change_color = "#176b50"
+
+    k4.markdown(
+        dedent(f"""
+        <div style="
+            background: #ffffff;
+            border: 1px solid #e5ece8;
+            border-radius: 20px;
+            padding: 1.05rem 1.15rem;
+            min-height: 126px;
+            box-shadow: 0 8px 25px rgba(16,53,45,.045);
+        ">
+            <div style="
+                color: #71847b;
+                font-size: .82rem;
+                font-weight: 650;
+                margin-bottom: .6rem;
+            ">
+                Perubahan Bulanan
+                <span title="Perbandingan pendapatan bersih bulan terakhir dengan bulan sebelumnya.">
+                    ⓘ
+                </span>
+            </div>
+            <div style="
+                color: {change_color};
+                font-family: inherit;
+                font-size: clamp(1.5rem, 2vw, 2rem);
+                font-weight: 850;
+                letter-spacing: -.04em;
+                line-height: 1.2;
+            ">
+                {change_display}
+            </div>
+        </div>
+        """),
+        unsafe_allow_html=True,
     )
 
     forecast = get_fixed_ses_forecast(
@@ -908,8 +1104,9 @@ def show_dashboard(dataset: dict, source_name: str, source_type: str):
     with chart_col:
         st.markdown("### Tren pendapatan bersih")
         st.caption("Total pendapatan per bulan · rupiah")
-        labels = monthly["label_bulan"].tolist()
-        actual_values = monthly["pendapatan_bersih"].astype(float).tolist()
+        chart_monthly = monthly.tail(12).copy()
+        labels = chart_monthly["label_bulan"].tolist()
+        actual_values = chart_monthly["pendapatan_bersih"].astype(float).tolist()
         fig = go.Figure()
         fig.add_trace(
             go.Scatter(
@@ -1195,7 +1392,7 @@ def show_monthly_financial(dataset: dict):
             x=view["label_bulan"].tolist(),
             y=[value / 1_000_000 for value in values],
             marker=dict(color=bar_colors, line=dict(color="#ffffff", width=1)),
-            text=[f"{value / 1_000_000:.1f} jt" for value in values],
+            text=[format_rupiah(value) for value in values],
             textposition="outside",
             cliponaxis=False,
             customdata=values,
@@ -1811,7 +2008,14 @@ def show_pos_analysis(dataset: dict):
             status_options = ["Semua"] + sorted(
                 all_products["status_master"].dropna().unique().tolist()
             )
-            selected_status = st.selectbox("Status data produk", status_options)
+            selected_status = st.selectbox(
+            "Status data produk",
+            status_options,
+            format_func=lambda status: {
+                "Master konsisten pada data yang terbaca": "Data barang sesuai",
+                "Perlu verifikasi master produk": "Perlu cek data barang",
+            }.get(status, status),
+            )
 
         if search:
             mask = (
@@ -1853,8 +2057,13 @@ def show_pos_analysis(dataset: dict):
             },
             rupiah_columns=["total_nilai_pos", "total_laba_pos"],
         )
-        st.dataframe(all_view, use_container_width=True, hide_index=True)
 
+        all_view["Status Data Produk"] = all_view["Status Data Produk"].replace({
+                    "Master konsisten pada data yang terbaca": "Data barang sesuai",
+                    "Perlu verifikasi master produk": "Perlu cek data barang",
+                })
+
+        st.dataframe(all_view, use_container_width=True, hide_index=True)
 
 # ---------------------------------------------------------------------
 # HALAMAN 5 — UPLOAD DATA
@@ -1867,50 +2076,108 @@ def show_upload_page():
     )
 
     st.info(
-        "Format yang digunakan adalah workbook Excel (.xlsx) dengan struktur worksheet "
-        "keuangan harian dan tabel Analisa POS seperti dataset penelitian. "
-        "Setiap upload disimpan sebagai satu versi tersendiri; file sebelumnya tidak ditimpa."
+    "Format yang didukung adalah workbook Excel (.xls dan .xlsx) "
+    "dengan struktur worksheet keuangan harian dan tabel Analisa POS. "
+    "Setiap file disimpan sebagai versi tersendiri. Data bulanannya "
+    "akan ditambahkan ke database kumulatif."
     )
+    if "upload_widget_version" not in st.session_state:
+        st.session_state["upload_widget_version"] = 0
     uploaded_file = st.file_uploader(
         "Pilih workbook Excel",
-        type=["xlsx"],
-        help="Unggah file .xlsx. File tidak digabung dengan upload sebelumnya.",
+        type=["xlsx", "xls"],
+        help="Data bulanan akan digabungkan secara kumulatif. "
+        "Jika periode yang sama diunggah ulang, periode tersebut diperbarui.",
+        key=f"workbook_uploader_{st.session_state['upload_widget_version']}",
     )
-
     if uploaded_file is not None:
         st.write(f"**Nama file:** {uploaded_file.name}")
         st.write(f"**Ukuran file:** {uploaded_file.size / (1024 * 1024):.2f} MB")
-
         if st.button("Validasi dan simpan dataset", type="primary"):
             try:
                 content = uploaded_file.getvalue()
-                checked = load_dataset_from_bytes(content)
+
+                checked = load_dataset_from_bytes(
+                    content,
+                    uploaded_file.name,
+                )
 
                 if checked["financial"].empty:
                     raise ValueError(
                         "Workbook tidak memiliki observasi Pendapatan Bersih yang valid."
                     )
+
                 if checked["pos"].empty:
                     raise ValueError(
                         "Tabel Analisa POS tidak ditemukan atau tidak memiliki baris produk."
                     )
 
-                save_uploaded_workbook(
+                # 1. Migrasikan upload lama jika database bulanan masih kosong.
+                existing_months = get_monthly_datasets(DB_PATH)
+
+                if not existing_months:
+                    previous_upload = get_latest_upload(DB_PATH)
+
+                    if previous_upload is not None:
+                        previous_dataset = load_dataset_from_bytes(
+                            previous_upload["file_content"],
+                            previous_upload["filename"],
+                        )
+
+                        migrated_months = save_dataset_months(
+                            DB_PATH,
+                            previous_dataset,
+                            source_upload_id=previous_upload["id"],
+                        )
+
+                        if not migrated_months:
+                            raise ValueError(
+                                "Upload sebelumnya tidak menghasilkan dataset bulanan."
+                            )
+
+                # 2. Simpan workbook baru sebagai riwayat upload.
+                upload_id = save_uploaded_workbook(
                     DB_PATH,
                     uploaded_file.name,
                     content,
                     checked["summary"],
                 )
+
+                # 3. Simpan atau perbarui setiap dataset bulanan.
+                try:
+                    saved_months = save_dataset_months(
+                        DB_PATH,
+                        checked,
+                        source_upload_id=upload_id,
+                    )
+
+                    if not saved_months:
+                        raise ValueError(
+                            "Tidak ditemukan dataset bulanan yang valid."
+                        )
+
+                except Exception:
+                    delete_uploaded_workbook(DB_PATH, upload_id)
+                    raise
+
+                # 4. Bersihkan cache agar seluruh halaman membaca data terbaru.
                 st.cache_data.clear()
+
+                periode_text = ", ".join(saved_months)
+
                 st.success(
-                    "Dataset berhasil divalidasi dan disimpan ke SQLite. "
+                    "Workbook berhasil divalidasi dan disimpan ke SQLite. "
+                    f"Jumlah bulan diproses: {len(saved_months)}. "
+                    f"Periode: {periode_text}. "
                     f"Observasi Pendapatan Bersih: "
                     f"{checked['summary']['observasi_pendapatan_bersih']}; "
                     f"baris POS: {checked['summary']['baris_pos']:,}. "
-                    "Dataset ini sekarang menjadi sumber data aktif. "
-                    "Upload sebelumnya tetap tersimpan di riwayat."
+                    "Dataset bulanan berhasil diperbarui secara kumulatif."
                 )
+
+                st.session_state["upload_widget_version"] += 1
                 st.rerun()
+
             except Exception as exc:
                 st.error(f"Dataset tidak dapat diproses: {exc}")
 
@@ -2117,6 +2384,7 @@ def main():
             """,
             unsafe_allow_html=True,
         )
+        tombol_logout()
         return
 
     if menu == "Dashboard":
@@ -2142,7 +2410,7 @@ def main():
         """,
         unsafe_allow_html=True,
     )
-
+    tombol_logout()
 
 if __name__ == "__main__":
     main()
